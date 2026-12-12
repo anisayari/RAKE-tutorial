@@ -27,3 +27,25 @@ class RakeTests(unittest.TestCase):
         result = extractor.run(text)
         self.assertIn(("école", 1.0), result)
         self.assertEqual(result, extractor.run(text))
+
+    def test_repeated_phrases_keep_frequency_and_degree_without_retokenizing(self):
+        with patch.object(rake, "separate_words", wraps=rake.separate_words) as split:
+            scores = rake.calculate_word_scores(["sky sky", "blue sky", "red", "red sky"] * 100)
+            self.assertEqual(scores, {"sky": 2.0, "blue": 2.0, "red": 1.5})
+            self.assertEqual(split.call_count, 4)
+
+    def test_equivalent_accents_and_spacing_count_together(self):
+        extractor = rake.Rake("data/stoplists/FrenchStoplist.txt", min_keyword_frequency=2)
+        self.assertEqual(extractor.run_with_counts("École publique. E\u0301cole   publique."),
+                         [("école publique", 4.0, 2)])
+
+    def test_adjoined_candidates_span_only_intervening_stop_words(self):
+        sentence = "the red sky over the blue sea of stars and"
+        stop = {"the", "over", "of", "and"}
+        self.assertEqual(rake.adjoined_candidates_from_sentence(sentence, stop, 1, 3), [
+            "sky over the blue", "sea of stars",
+            "red sky over the blue", "sky over the blue sea", "blue sea of stars",
+        ])
+        self.assertEqual(rake.extract_adjoined_candidates([sentence], stop, 1, 2, 2), [])
+        self.assertEqual(rake.extract_adjoined_candidates([sentence] * 2, stop, 2, 2, 2),
+                         ["sky over the blue", "sea of stars"] * 2)

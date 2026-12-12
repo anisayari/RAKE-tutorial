@@ -1,49 +1,50 @@
-from __future__ import absolute_import
 __author__ = 'a_medelyan'
-import os
-import io
+from pathlib import Path
+from unicodedata import normalize
 
-# class to hold our test instance (document plus its correct manual keywords)
+
 class TestDoc:
+    """A document and its reference keywords for evaluation."""
+
+    __test__ = False
+
     def __init__(self, name):
         self.name = name
         self.text = ''
         self.keywords = []
 
 
-# reading documents and their keywords from a directory
+def _read_text(path):
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        # The original FAO examples use Latin-1.
+        return path.read_text(encoding="iso-8859-1")
+
+
 def read_data(input_dir):
+    """Load .txt/.key pairs deterministically, ignoring unrelated entries."""
+    directory = Path(input_dir)
+    if not directory.is_dir():
+        raise ValueError(f"Expected a document directory: {directory}")
 
     test_set = {}
-
-    for doc in os.listdir(input_dir):
-
-        file_reader = io.open(os.path.join(input_dir,doc), 'r',encoding="iso-8859-1")
-        file_name = doc[:-4]
-        if file_name not in test_set:
-            d = TestDoc(file_name)
-        else:
-            d = test_set[file_name]
-
-        if not doc.endswith(".txt"):
+    for path in sorted(directory.glob("*.txt")):
+        if not path.is_file():
             continue
-
-        # get document text
-        text = file_reader.read()
-        d.text = text
-
-        # get document keywords
-        file_reader = open(os.path.join(input_dir,file_name + ".key"), 'r')
-        manual_keywords = file_reader.read()
-        for line in manual_keywords.split('\n'):
-            line = line.rstrip().lower()
-            if len(line) > 0:
-                if '\t' in line:
-                    d.keywords.append(line[0:line.find('\t')])
-                else:
-                    d.keywords.append(line)
-
-        # add document to test set
-        test_set[file_name] = d
-
+        reference = path.with_suffix(".key")
+        if not reference.is_file():
+            raise ValueError(f"Missing reference file: {reference.name}")
+        doc = TestDoc(path.stem)
+        doc.text = _read_text(path)
+        keys = (
+            " ".join(normalize("NFC", line.split("\t", 1)[0]).lower().split())
+            for line in _read_text(reference).splitlines()
+        )
+        doc.keywords = list(dict.fromkeys(key for key in keys if key))
+        if not doc.keywords:
+            raise ValueError(f"No reference keywords in {reference.name}")
+        test_set[doc.name] = doc
+    if not test_set:
+        raise ValueError(f"No .txt documents found in {directory}")
     return test_set

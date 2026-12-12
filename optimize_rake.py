@@ -1,55 +1,45 @@
-from __future__ import absolute_import
-from __future__ import print_function
+"""Select RAKE parameters using the same scoring rule as evaluate_rake."""
 __author__ = 'a_medelyan'
-import test_data
-import rake
-import sys
 
-# reading a directory with test documents
-input_dir = sys.argv[1]
-# number of top ranked keywords to evaluate
-top = int(sys.argv[2])
+from itertools import islice, product
 
-test_set = test_data.read_data(input_dir)
-
-best_fmeasure = 0
-best_vals = []
-
-for min_char_length in range(3,8):
-    for max_words_length in range(3,6):
-        for min_keyword_frequency in range(1,7):
-
-            rake_object = rake.Rake("data/stoplists/SmartStoplist.txt", min_char_length, max_words_length, min_keyword_frequency)
-            total_fmeasure = 0
-            for test_doc in test_set.values():
-                keywords = rake_object.run(test_doc.text)
-
-                num_manual_keywords = len(test_doc.keywords)
-                correct = 0
-                try:
-                    for i in range(0,min(top, len(keywords))):
-                        if keywords[i][0] in set(test_doc.keywords):
-                            correct += 1
-                except IndexError:
-                    print("Problem with evaluating ", keywords)
-
-                precision = correct/float(top)
-                recall = correct/float(num_manual_keywords)
-
-                if precision > 0 and recall > 0:
-                    total_fmeasure += 2*precision*recall/(precision + recall)
+if __package__:
+    from . import rake
+    from .evaluate_rake import STOPLIST, measure, read_cli
+else:
+    import rake
+    from evaluate_rake import STOPLIST, measure, read_cli
 
 
-            avg_fmeasure = round(total_fmeasure*100/float(len(test_set)), 2)
+def search(documents, top):
+    frequencies = range(1, 7)
+    for length, words in product(range(3, 8), range(3, 6)):
+        extractor = rake.Rake(STOPLIST, length, words)
+        totals = dict.fromkeys(frequencies, 0.0)
+        for doc in documents.values():
+            # The frequency threshold only filters the final ranked list.
+            # Score the text once for all six thresholds, before taking top K.
+            ranked = extractor.run_with_counts(doc.text)
+            for freq in frequencies:
+                phrases = (phrase for phrase, _, count in ranked if count >= freq)
+                totals[freq] += measure(islice(phrases, top), doc.keywords)[3]
+        for freq in frequencies:
+            yield (length, words, freq), totals[freq] * 100 / len(documents)
 
-            if avg_fmeasure > best_fmeasure:
-                best_fmeasure = avg_fmeasure
-                best_vals = [min_char_length, max_words_length, min_keyword_frequency]
 
-            print(min_char_length, max_words_length, min_keyword_frequency, "\t", avg_fmeasure)
+def main(argv=None):
+    documents, top = read_cli(argv)
+    results = list(search(documents, top))
+    for params, score in results:
+        print(*params, "\t", round(score, 2))
 
-print("")
-print("Best result at ", best_fmeasure)
-print("with\tmin_char_length", best_vals[0])
-print("\tmax_words_length", best_vals[1])
-print("\tmin_keyword_frequency", best_vals[2])
+    # Compare unrounded scores. Ties, including all-zero grids, keep the first row.
+    (length, words, frequency), best_score = max(results, key=lambda row: row[1])
+    print("\nBest result at", round(best_score, 2))
+    print("with\tmin_char_length", length)
+    print("\tmax_words_length", words)
+    print("\tmin_keyword_frequency", frequency)
+
+
+if __name__ == "__main__":
+    main()

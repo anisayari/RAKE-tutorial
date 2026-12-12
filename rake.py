@@ -20,6 +20,7 @@ from __future__ import absolute_import
 from __future__ import print_function
 import re
 import operator
+from unicodedata import normalize
 from collections import Counter
 
 debug = False
@@ -41,7 +42,7 @@ def load_stop_words(stop_word_file):
     @return list A list of stop words.
     """
     with open(stop_word_file, encoding="utf-8-sig") as source:
-        return [word.lower() for line in source if not line.lstrip().startswith("#")
+        return [normalize("NFC", word).lower() for line in source if not line.lstrip().startswith("#")
                 for word in line.split()]
 
 
@@ -53,7 +54,7 @@ def separate_words(text, min_word_return_size):
     """
     splitter = re.compile(r'[^\w+/-]', re.UNICODE)
     words = []
-    for single_word in splitter.split(text):
+    for single_word in splitter.split(normalize("NFC", text)):
         current_word = single_word.strip().lower()
         # leave numbers in phrase, but don't count as words, since they tend to invalidate scores of their phrases
         if len(current_word) > min_word_return_size and current_word != '' and not is_number(current_word):
@@ -67,12 +68,12 @@ def split_sentences(text):
     @param text The text that must be split in to sentences.
     """
     sentence_delimiters = re.compile(u'[\\[\\]\n.!?,;:\t\\-\\"\\(\\)\\\'\u2019\u2013]')
-    sentences = sentence_delimiters.split(text)
+    sentences = sentence_delimiters.split(normalize("NFC", text))
     return sentences
 
 
 def build_stop_word_regex(stop_word_list):
-    words = sorted({word for word in stop_word_list if word}, key=len, reverse=True)
+    words = sorted({normalize("NFC", word) for word in stop_word_list if word}, key=len, reverse=True)
     if not words:
         return re.compile(r'(?!)')
     alternatives = '|'.join(re.escape(word) for word in words)
@@ -83,6 +84,8 @@ def build_stop_word_regex(stop_word_list):
 # Function that extracts the adjoined candidates from a list of sentences and filters them by frequency
 #
 def extract_adjoined_candidates(sentence_list, stoplist, min_keywords, max_keywords, min_freq):
+    if max_keywords < 2:
+        return []
     adjoined_candidates = []
     for s in sentence_list:
         # Extracts the candidates from each single sentence and adds them to the list
@@ -97,41 +100,18 @@ def extract_adjoined_candidates(sentence_list, stoplist, min_keywords, max_keywo
 # Function that extracts the adjoined candidates from a single sentence
 #
 def adjoined_candidates_from_sentence(s, stoplist, min_keywords, max_keywords):
-    # Initializes the candidate list to empty
+    """Join consecutive content words with at least one intervening stop word."""
+    tokens = s.lower().split()
+    positions = [i for i, token in enumerate(tokens) if token not in stoplist]
     candidates = []
-    # Splits the sentence to get a list of lowercase words
-    sl = s.lower().split()
-    # For each possible length of the adjoined candidate
-    for num_keywords in range(min_keywords, max_keywords + 1):
-        # Until the third-last word
-        for i in range(0, len(sl) - num_keywords):
-            # Position i marks the first word of the candidate. Proceeds only if it's not a stopword
-            if sl[i] not in stoplist:
-                candidate = sl[i]
-                # Initializes j (the pointer to the next word) to 1
-                j = 1
-                # Initializes the word counter. This counts the non-stopwords words in the candidate
-                keyword_counter = 1
-                contains_stopword = False
-                # Until the word count reaches the maximum number of keywords or the end is reached
-                while keyword_counter < num_keywords and i + j < len(sl):
-                    # Adds the next word to the candidate
-                    candidate = candidate + ' ' + sl[i + j]
-                    # If it's not a stopword, increase the word counter. If it is, turn on the flag
-                    if sl[i + j] not in stoplist:
-                        keyword_counter += 1
-                    else:
-                        contains_stopword = True
-                    # Next position
-                    j += 1
-                # Adds the candidate to the list only if:
-                # 1) it contains at least a stopword (if it doesn't it's already been considered)
-                # AND
-                # 2) the last word is not a stopword
-                # AND
-                # 3) the adjoined candidate keyphrase contains exactly the correct number of keywords (to avoid doubles)
-                if contains_stopword and candidate.split()[-1] not in stoplist and keyword_counter == num_keywords:
-                    candidates.append(candidate)
+    # Count only content words. The span length tells us whether a stop
+    # word is present, without repeatedly walking every intermediate token.
+    for size in range(max(2, min_keywords), min(max_keywords, len(positions)) + 1):
+        for i in range(len(positions) - size + 1):
+            start = positions[i]
+            end = positions[i + size - 1] + 1
+            if end - start > size:
+                candidates.append(" ".join(tokens[start:end]))
     return candidates
 
 
@@ -157,7 +137,7 @@ def generate_candidate_keywords(sentence_list, stopword_pattern, stop_word_list,
         tmp = re.sub(stopword_pattern, '|', s.strip())
         phrases = tmp.split("|")
         for phrase in phrases:
-            phrase = phrase.strip().lower()
+            phrase = " ".join(phrase.lower().split())
             if phrase != "" and is_acceptable(phrase, min_char_length, max_words_length):
                 phrase_list.append(phrase)
     phrase_list += extract_adjoined_candidates(sentence_list, stop_word_list, min_words_length_adj,
@@ -193,43 +173,38 @@ def is_acceptable(phrase, min_char_length, max_words_length):
     return 1
 
 
-def calculate_word_scores(phraseList):
-    word_frequency = {}
-    word_degree = {}
-    for phrase in phraseList:
-        word_list = separate_words(phrase, 0)
-        word_list_length = len(word_list)
-        word_list_degree = word_list_length - 1
-        # if word_list_degree > 3: word_list_degree = 3 #exp.
-        for word in word_list:
-            word_frequency.setdefault(word, 0)
-            word_frequency[word] += 1
-            word_degree.setdefault(word, 0)
-            word_degree[word] += word_list_degree  # orig.
-            # word_degree[word] += 1/(word_list_length*1.0) #exp.
-    for item in word_frequency:
-        word_degree[item] = word_degree[item] + word_frequency[item]
+def _word_scores_from_counts(counts):
+    word_frequency = Counter()
+    word_degree = Counter()
+    for phrase, occurrences in counts.items():
+        words = separate_words(phrase, 0)
+        # RAKE degree includes one for the word itself per occurrence.
+        degree = len(words) * occurrences
+        for word in words:
+            word_frequency[word] += occurrences
+            word_degree[word] += degree
+    return {word: word_degree[word] / float(freq) for word, freq in word_frequency.items()}
 
-    # Calculate Word scores = deg(w)/frew(w)
-    word_score = {}
-    for item in word_frequency:
-        word_score.setdefault(item, 0)
-        word_score[item] = word_degree[item] / (word_frequency[item] * 1.0)  # orig.
-    # word_score[item] = word_frequency[item]/(word_degree[item] * 1.0) #exp.
-    return word_score
+
+def calculate_word_scores(phraseList):
+    return _word_scores_from_counts(Counter(phraseList))
+
+
+def _score_phrases(counts, word_score, min_frequency):
+    scores = {}
+    for phrase, occurrences in counts.items():
+        if occurrences >= min_frequency:
+            # Keep the original accumulation order even on Python 3.12+,
+            # where sum() uses a different algorithm for floats.
+            score = 0
+            for word in separate_words(phrase, 0):
+                score += word_score[word]
+            scores[phrase] = score
+    return scores
 
 
 def generate_candidate_keyword_scores(phrase_list, word_score, min_keyword_frequency=1):
-    keyword_candidates = {}
-    for phrase, occurrences in Counter(phrase_list).items():
-        if occurrences < min_keyword_frequency:
-            continue
-        word_list = separate_words(phrase, 0)
-        candidate_score = 0
-        for word in word_list:
-            candidate_score += word_score[word]
-        keyword_candidates[phrase] = candidate_score
-    return keyword_candidates
+    return _score_phrases(Counter(phrase_list), word_score, min_keyword_frequency)
 
 
 class Rake(object):
@@ -246,6 +221,10 @@ class Rake(object):
         self.__min_phrase_freq_adj = min_phrase_freq_adj
 
     def run(self, text):
+        return [(phrase, score) for phrase, score, _ in self.run_with_counts(text)]
+
+    def run_with_counts(self, text):
+        """Return ranked (phrase, score, occurrences) for frequency sweeps."""
         sentence_list = split_sentences(text)
 
         phrase_list = generate_candidate_keywords(sentence_list, self.__stop_words_pattern, self.__stop_words_list,
@@ -253,12 +232,10 @@ class Rake(object):
                                                   self.__min_words_length_adj, self.__max_words_length_adj,
                                                   self.__min_phrase_freq_adj)
 
-        word_scores = calculate_word_scores(phrase_list)
-
-        keyword_candidates = generate_candidate_keyword_scores(phrase_list, word_scores, self.__min_keyword_frequency)
-
-        sorted_keywords = sorted(keyword_candidates.items(), key=operator.itemgetter(1), reverse=True)
-        return sorted_keywords
+        counts = Counter(phrase_list)
+        scores = _score_phrases(counts, _word_scores_from_counts(counts), self.__min_keyword_frequency)
+        ranked = sorted(scores.items(), key=operator.itemgetter(1), reverse=True)
+        return [(phrase, score, counts[phrase]) for phrase, score in ranked]
 
 
 if test and __name__ == '__main__':

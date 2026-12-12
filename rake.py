@@ -20,8 +20,6 @@ from __future__ import absolute_import
 from __future__ import print_function
 import re
 import operator
-import six
-from six.moves import range
 from collections import Counter
 
 debug = False
@@ -42,12 +40,9 @@ def load_stop_words(stop_word_file):
     @param stop_word_file Path and file name of a file containing stop words.
     @return list A list of stop words.
     """
-    stop_words = []
-    for line in open(stop_word_file):
-        if line.strip()[0:1] != "#":
-            for word in line.split():  # in case more than one per line
-                stop_words.append(word)
-    return stop_words
+    with open(stop_word_file, encoding="utf-8-sig") as source:
+        return [word.lower() for line in source if not line.lstrip().startswith("#")
+                for word in line.split()]
 
 
 def separate_words(text, min_word_return_size):
@@ -56,7 +51,7 @@ def separate_words(text, min_word_return_size):
     @param text The text that must be split in to words.
     @param min_word_return_size The minimum no of characters a word must have to be included.
     """
-    splitter = re.compile('[^a-zA-Z0-9_\\+\\-/]')
+    splitter = re.compile(r'[^\w+/-]', re.UNICODE)
     words = []
     for single_word in splitter.split(text):
         current_word = single_word.strip().lower()
@@ -77,12 +72,11 @@ def split_sentences(text):
 
 
 def build_stop_word_regex(stop_word_list):
-    stop_word_regex_list = []
-    for word in stop_word_list:
-        word_regex = '\\b' + word + '\\b'
-        stop_word_regex_list.append(word_regex)
-    stop_word_pattern = re.compile('|'.join(stop_word_regex_list), re.IGNORECASE)
-    return stop_word_pattern
+    words = sorted({word for word in stop_word_list if word}, key=len, reverse=True)
+    if not words:
+        return re.compile(r'(?!)')
+    alternatives = '|'.join(re.escape(word) for word in words)
+    return re.compile(r'(?<!\w)(?:' + alternatives + r')(?!\w)', re.IGNORECASE)
 
 
 #
@@ -227,11 +221,9 @@ def calculate_word_scores(phraseList):
 
 def generate_candidate_keyword_scores(phrase_list, word_score, min_keyword_frequency=1):
     keyword_candidates = {}
-    for phrase in phrase_list:
-        if min_keyword_frequency > 1:
-            if phrase_list.count(phrase) < min_keyword_frequency:
-                continue
-        keyword_candidates.setdefault(phrase, 0)
+    for phrase, occurrences in Counter(phrase_list).items():
+        if occurrences < min_keyword_frequency:
+            continue
         word_list = separate_words(phrase, 0)
         candidate_score = 0
         for word in word_list:
@@ -244,7 +236,8 @@ class Rake(object):
     def __init__(self, stop_words_path, min_char_length=1, max_words_length=5, min_keyword_frequency=1,
                  min_words_length_adj=1, max_words_length_adj=1, min_phrase_freq_adj=2):
         self.__stop_words_path = stop_words_path
-        self.__stop_words_list = load_stop_words(stop_words_path)
+        self.__stop_words_list = frozenset(load_stop_words(stop_words_path))
+        self.__stop_words_pattern = build_stop_word_regex(self.__stop_words_list)
         self.__min_char_length = min_char_length
         self.__max_words_length = max_words_length
         self.__min_keyword_frequency = min_keyword_frequency
@@ -255,9 +248,7 @@ class Rake(object):
     def run(self, text):
         sentence_list = split_sentences(text)
 
-        stop_words_pattern = build_stop_word_regex(self.__stop_words_list)
-
-        phrase_list = generate_candidate_keywords(sentence_list, stop_words_pattern, self.__stop_words_list,
+        phrase_list = generate_candidate_keywords(sentence_list, self.__stop_words_pattern, self.__stop_words_list,
                                                   self.__min_char_length, self.__max_words_length,
                                                   self.__min_words_length_adj, self.__max_words_length_adj,
                                                   self.__min_phrase_freq_adj)
@@ -266,7 +257,7 @@ class Rake(object):
 
         keyword_candidates = generate_candidate_keyword_scores(phrase_list, word_scores, self.__min_keyword_frequency)
 
-        sorted_keywords = sorted(six.iteritems(keyword_candidates), key=operator.itemgetter(1), reverse=True)
+        sorted_keywords = sorted(keyword_candidates.items(), key=operator.itemgetter(1), reverse=True)
         return sorted_keywords
 
 
@@ -277,7 +268,7 @@ if test and __name__ == '__main__':
     sentenceList = split_sentences(text)
     # stoppath = "FoxStoplist.txt" #Fox stoplist contains "numbers", so it will not find "natural numbers" like in Table 1.1
     stoppath = "data/stoplists/SmartStoplist.txt"  # SMART stoplist misses some of the lower-scoring keywords in Figure 1.5, which means that the top 1/3 cuts off one of the 4.0 score words in Table 1.1
-    stopwordpattern = build_stop_word_regex(stoppath)
+    stopwordpattern = build_stop_word_regex(load_stop_words(stoppath))
 
     # generate candidate keywords
     phraseList = generate_candidate_keywords(sentenceList, stopwordpattern, load_stop_words(stoppath))
@@ -289,7 +280,7 @@ if test and __name__ == '__main__':
     keywordcandidates = generate_candidate_keyword_scores(phraseList, wordscores)
     if debug: print(keywordcandidates)
 
-    sortedKeywords = sorted(six.iteritems(keywordcandidates), key=operator.itemgetter(1), reverse=True)
+    sortedKeywords = sorted(keywordcandidates.items(), key=operator.itemgetter(1), reverse=True)
     if debug: print(sortedKeywords)
 
     totalKeywords = len(sortedKeywords)

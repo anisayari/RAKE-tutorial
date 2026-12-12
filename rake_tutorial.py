@@ -1,6 +1,5 @@
 from __future__ import absolute_import
 from __future__ import print_function
-import six
 __author__ = 'a_medelyan'
 
 import rake
@@ -45,7 +44,7 @@ for sentence in sentenceList:
 
 # generate candidate keywords
 stopwords = rake.load_stop_words(stoppath)
-stopwordpattern = rake.build_stop_word_regex(stoppath)
+stopwordpattern = rake.build_stop_word_regex(stopwords)
 phraseList = rake.generate_candidate_keywords(sentenceList, stopwordpattern, stopwords)
 print("Phrases:", phraseList)
 
@@ -58,7 +57,7 @@ for candidate in keywordcandidates.keys():
     print("Candidate: ", candidate, ", score: ", keywordcandidates.get(candidate))
 
 # sort candidates by score to determine top-scoring keywords
-sortedKeywords = sorted(six.iteritems(keywordcandidates), key=operator.itemgetter(1), reverse=True)
+sortedKeywords = sorted(keywordcandidates.items(), key=operator.itemgetter(1), reverse=True)
 totalKeywords = len(sortedKeywords)
 
 # for example, you could just take the top third as the final keywords

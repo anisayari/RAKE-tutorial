@@ -9,19 +9,21 @@ The source code is released under the MIT License.
 
 To install rake as a package, run:
 
-`python setup.py install`
+`python -m pip install .`
+
+Run `python -m unittest discover -s tests` for offline checks. The French and Spanish examples run from the project root using `python rake_french.py` and `python rake_spanish.py`. Stop lists are UTF-8 files. A line beginning with `#` is a comment.
 
 ## Example use
 
 ```python
+from pathlib import Path
 from nlp_rake import rake
 
-stoppath = 'data/stoplists/SmartStoplist.txt'
+stoppath = Path(rake.__file__).parent / "data/stoplists/SmartStoplist.txt"
 
 rake_object = rake.Rake(stoppath, 5, 3, 4)
 
-sample_file = open("data/docs/fao_test/w2167e.txt", 'r', encoding="iso-8859-1")
-text = sample_file.read()
+text = Path("data/docs/fao_test/w2167e.txt").read_text(encoding="iso-8859-1")
 
 keywords = rake_object.run(text)
 
